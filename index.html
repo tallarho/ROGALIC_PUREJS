@@ -1,0 +1,402 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Пошаговая игра «РОГАЛИК» (ES5)</title>
+  <style>
+    :root { --tile: 24px; }
+    body { font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; background:#101215; color:#E9EDF1; margin:0; }
+    header { padding:12px 16px; background:#0b0d10; border-bottom:1px solid #222; position:sticky; top:0; z-index:10; }
+    .hud { display:flex; gap:18px; align-items:center; flex-wrap:wrap; }
+    .hud .stat { background:#15181c; padding:8px 10px; border-radius:10px; border:1px solid #23262b; }
+    .hud .btn { cursor:pointer; user-select:none; background:#1d2330; border:1px solid #2b3240; padding:8px 12px; border-radius:10px; }
+    .wrap { padding:12px 16px 24px; display:flex; gap:16px; }
+
+    /* игровое поле */
+    .field { position:relative; width: calc(var(--tile) * 40); height: calc(var(--tile) * 24); background:#0e1116; border:1px solid #22262f; box-shadow: 0 0 0 4px #0b0d10 inset; }
+    .row { display:flex; }
+    .tile { position:relative; width: var(--tile); height: var(--tile); box-sizing:border-box; display:flex; align-items:flex-end; justify-content:center; background-size: cover; background-position:center; image-rendering: pixelated; }
+
+    /* полоска здоровья внутри .tile */
+    .health-bar { position:absolute; left:2px; right:2px; bottom:2px; height:4px; background:#2a2f3a; border-radius:3px; overflow:hidden; }
+    .health { height:100%; background:#38d99c; }
+
+    /* легенда */
+    .legend { display:grid; grid-template-columns: repeat(2, max-content); gap:6px 12px; align-content:start; }
+    .legend .demo { width:18px; height:18px; border-radius:4px; display:inline-block; vertical-align:middle; background-size:cover; background-position:center; image-rendering: pixelated; }
+
+    details { background:#12161d; border:1px solid #232b36; border-radius:10px; padding:8px 12px; }
+    summary { cursor:pointer; }
+
+    @media (max-width: 980px){ :root{ --tile: 20px; } }
+    @media (max-width: 820px){ :root{ --tile: 18px; } }
+    @media (max-width: 720px){ :root{ --tile: 16px; } }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="hud">
+      <div class="stat" id="stat-hp">HP: —</div>
+      <div class="stat" id="stat-atk">ATK: —</div>
+      <div class="stat" id="stat-swords">Мечи: —</div>
+      <div class="stat" id="stat-turn">Ход: 0</div>
+      <div class="btn" id="btn-restart">Перегенерировать карту (R)</div>
+      <div class="stat">Управление: WASD — ход, Пробел — атака</div>
+    </div>
+  </header>
+
+  <div class="wrap">
+    <div class="field" id="field" aria-label="Игровое поле 40x24" role="grid"></div>
+    <div class="legend">
+      <div class="demo" style="background-image:url('images/tile-P.png')"></div><div>Герой</div>
+      <div class="demo" style="background-image:url('images/tile-E.png')"></div><div>Противник</div>
+      <div class="demo" style="background-image:url('images/tile-SW.png')"></div><div>Меч (+1 урон)</div>
+      <div class="demo" style="background-image:url('images/tile-HP.png')"></div><div>Зелье (+30 HP)</div>
+      <details style="grid-column:1 / -1; margin-top:8px;">
+        <summary>Правила</summary>
+        <ul>
+          <li>Карта 40×24. Комнаты (5–10) + коридоры (по 3–5 каждого направления) → недостижимых зон нет.</li>
+          <li>10 противников с случайным перемещением по 4 направлениям. Если рядом с героем — атакуют.</li>
+          <li>Атака героя (пробел) бьёт всех противников на соседних клетках по ортогонали.</li>
+          <li>Зелья лечат на 30 (не выше 100). Мечи дают +1 к урону (до 2 мечей).</li>
+        </ul>
+      </details>
+    </div>
+  </div>
+
+  <script>
+  (function(){
+    // ===== ПАРАМЕТРЫ ИГРЫ =====
+    var W = 40, H = 24;
+    var TILE_WALL = 1, TILE_FLOOR = 0;
+
+    var MIN_ROOMS = 5, MAX_ROOMS = 10;
+    var MIN_ROOM = 3, MAX_ROOM = 8;
+    var H_CORRIDORS_MIN = 3, H_CORRIDORS_MAX = 5;
+    var V_CORRIDORS_MIN = 3, V_CORRIDORS_MAX = 5;
+
+    var ENEMIES_COUNT = 10;
+    var POTIONS_COUNT = 10;
+    var SWORDS_COUNT = 2;
+
+    var MAX_HP = 100;
+
+    // ===== СОСТОЯНИЕ =====
+    var state;
+
+    function rand(min, max){ return Math.floor(Math.random() * (max - min + 1)) + min; }
+    function inBounds(x, y){ return x >= 0 && y >= 0 && x < W && y < H; }
+    function key(x, y){ return y * W + x; }
+
+    function createArray(val){
+      var arr = new Array(W * H);
+      for (var i=0;i<arr.length;i++) arr[i] = val;
+      return arr;
+    }
+
+    function carveRoom(grid, x, y, w, h){
+      var x2 = Math.min(W-2, x + w - 1);
+      var y2 = Math.min(H-2, y + h - 1);
+      var i, j;
+      for (j = y; j <= y2; j++){
+        for (i = x; i <= x2; i++){
+          grid[key(i,j)] = TILE_FLOOR;
+        }
+      }
+      return {x:x, y:y, w:(x2 - x + 1), h:(y2 - y + 1), cx: Math.floor((x + x2)/2), cy: Math.floor((y + y2)/2)};
+    }
+
+    function carveH(grid, y, x1, x2){
+      if (x1 > x2){ var t = x1; x1 = x2; x2 = t; }
+      for (var x = Math.max(1,x1); x <= Math.min(W-2,x2); x++) grid[key(x,y)] = TILE_FLOOR;
+    }
+    function carveV(grid, x, y1, y2){
+      if (y1 > y2){ var t = y1; y1 = y2; y2 = t; }
+      for (var y = Math.max(1,y1); y <= Math.min(H-2,y2); y++) grid[key(x,y)] = TILE_FLOOR;
+    }
+
+    function connectPoints(grid, x1, y1, x2, y2){
+      // коридор
+      if (Math.random() < 0.5){ carveH(grid, y1, x1, x2); carveV(grid, x2, y1, y2); }
+      else { carveV(grid, x1, y1, y2); carveH(grid, y2, x1, x2); }
+    }
+
+    function generateMap(){
+      var grid = createArray(TILE_WALL);
+      var rooms = [];
+      var rcount = rand(MIN_ROOMS, MAX_ROOMS);
+      var attempts = 0;
+      while (rooms.length < rcount && attempts < 200){
+        attempts++;
+        var rw = rand(MIN_ROOM, MAX_ROOM);
+        var rh = rand(MIN_ROOM, MAX_ROOM);
+        var rx = rand(1, W - rw - 2);
+        var ry = rand(1, H - rh - 2);
+        // проверим пересечения с отступом 1
+        var ok = true;
+        for (var i=0;i<rooms.length;i++){
+          var r = rooms[i];
+          if (rx - 1 <= r.x + r.w && rx + rw + 1 >= r.x && ry - 1 <= r.y + r.h && ry + rh + 1 >= r.y){ ok = false; break; }
+        }
+        if (!ok) continue;
+        rooms.push(carveRoom(grid, rx, ry, rw, rh));
+      }
+      // соединяем комнаты последовательно
+      for (var i=1;i<rooms.length;i++){
+        var a = rooms[i-1], b = rooms[i];
+        connectPoints(grid, a.cx, a.cy, b.cx, b.cy);
+      }
+      // доп коридоры
+      var hc = rand(H_CORRIDORS_MIN, H_CORRIDORS_MAX);
+      var vc = rand(V_CORRIDORS_MIN, V_CORRIDORS_MAX);
+      for (i=0;i<hc;i++){ carveH(grid, rand(1,H-2), rand(1, W-2), rand(1, W-2)); }
+      for (i=0;i<vc;i++){ carveV(grid, rand(1,W-2), rand(1, H-2), rand(1, H-2)); }
+      return { grid: grid, rooms: rooms };
+    }
+
+    function emptyCells(grid){
+      var cells = [];
+      for (var y=1;y<H-1;y++){
+        for (var x=1;x<W-1;x++){
+          if (grid[key(x,y)] === TILE_FLOOR) cells.push({x:x, y:y});
+        }
+      }
+      return cells;
+    }
+
+    function popRandomCell(cells, occupied){
+      // occupied -> map of k => true
+      var tries = 0;
+      while (tries++ < 1000 && cells.length){
+        var idx = Math.floor(Math.random()*cells.length);
+        var c = cells[idx];
+        var k = key(c.x, c.y);
+        if (!occupied[k]){ cells.splice(idx,1); return c; }
+        else cells.splice(idx,1);
+      }
+      return null;
+    }
+
+    function placeEntities(grid){
+      var cells = emptyCells(grid);
+      var occ = {};
+
+      var entities = { enemies: [], items: [] };
+
+      // герой
+      var pcell = popRandomCell(cells, occ);
+      occ[key(pcell.x, pcell.y)] = true;
+      var player = { x:pcell.x, y:pcell.y, hp: MAX_HP, atk: 10, swords:0, atkBonus:0 };
+
+      // враги
+      for (var i=0;i<ENEMIES_COUNT;i++){
+        var c = popRandomCell(cells, occ); if (!c) break;
+        occ[key(c.x, c.y)] = true;
+        entities.enemies.push({ id:i+1, x:c.x, y:c.y, hp: 30, atk: 8 });
+      }
+
+      // зелья
+      for (i=0;i<POTIONS_COUNT;i++){
+        c = popRandomCell(cells, occ); if (!c) break;
+        occ[key(c.x, c.y)] = true;
+        entities.items.push({ type:'potion', x:c.x, y:c.y, value:30 });
+      }
+
+      // мечи
+      for (i=0;i<SWORDS_COUNT;i++){
+        c = popRandomCell(cells, occ); if (!c) break;
+        occ[key(c.x, c.y)] = true;
+        entities.items.push({ type:'sword', x:c.x, y:c.y, bonus:1 });
+      }
+
+      return { player: player, enemies: entities.enemies, items: entities.items };
+    }
+
+    function initGame(){
+      var gen = generateMap();
+      var sent = placeEntities(gen.grid);
+      state = {
+        turn: 0,
+        grid: gen.grid,
+        rooms: gen.rooms,
+        player: sent.player,
+        enemies: sent.enemies,
+        items: sent.items
+      };
+      render();
+    }
+
+    // ====== РЕНДЕР ======
+    function render(){
+      var field = document.getElementById('field');
+      // полная очистка и отрисовка заново
+      while (field.firstChild) field.removeChild(field.firstChild);
+
+      for (var y=0;y<H;y++){
+        var rowEl = document.createElement('div');
+        rowEl.className = 'row';
+        rowEl.setAttribute('role','row');
+        for (var x=0;x<W;x++){
+          var tile = document.createElement('div');
+          tile.className = 'tile';
+          tile.setAttribute('role','gridcell');
+
+          // выбираем текстуру по приоритету = игрок > враг > предмет > пол/стена
+          var typeName = (state.grid[key(x,y)] === TILE_WALL) ? 'tile-W' : 'tile-';
+          var it = itemAt(x,y);
+          var enemy = enemyAt(x,y);
+          if (state.player.x === x && state.player.y === y){
+            typeName = 'tile-P';
+          } else if (enemy){
+            typeName = 'tile-E';
+          } else if (it){
+            if (it.type === 'potion'){ typeName = 'tile-HP'; }
+            if (it.type === 'sword'){ typeName = 'tile-SW'; }
+          }
+          tile.style.backgroundImage = "url('images/" + typeName + ".png')";
+
+          // полоска здоровья для игрока и врагов
+          if (state.player.x === x && state.player.y === y){
+            appendHealth(tile, state.player.hp, MAX_HP);
+          } else if (enemy){
+            appendHealth(tile, enemy.hp, 30);
+          }
+
+          rowEl.appendChild(tile);
+        }
+        field.appendChild(rowEl);
+      }
+
+      // HUD
+      document.getElementById('stat-hp').textContent = 'HP: ' + state.player.hp + ' / ' + MAX_HP;
+      document.getElementById('stat-atk').textContent = 'ATK: ' + (state.player.atk + state.player.atkBonus);
+      document.getElementById('stat-swords').textContent = 'Мечи: ' + state.player.swords;
+      document.getElementById('stat-turn').textContent = 'Ход: ' + state.turn;
+    }
+
+    function appendHealth(tile, hp, max){
+      var bar = document.createElement('div');
+      bar.className = 'health-bar';
+      var inner = document.createElement('div');
+      inner.className = 'health';
+      var pct = Math.max(0, Math.min(100, Math.round(hp / max * 100)));
+      inner.style.width = pct + '%';
+      bar.appendChild(inner);
+      tile.appendChild(bar);
+    }
+
+    function isWalkable(x,y){ return inBounds(x,y) && state.grid[key(x,y)] === TILE_FLOOR && !enemyAt(x,y) && !(state.player.x===x && state.player.y===y); }
+
+    function itemAt(x,y){
+      for (var i=0;i<state.items.length;i++){ var it = state.items[i]; if (it.x===x && it.y===y) return it; }
+      return null;
+    }
+    function enemyAt(x,y){
+      for (var i=0;i<state.enemies.length;i++){ var e = state.enemies[i]; if (e.x===x && e.y===y) return e; }
+      return null;
+    }
+
+    // ====== ВЗАИМОДЕЙСТВИЯ ======
+    function movePlayer(dx, dy){
+      var nx = state.player.x + dx, ny = state.player.y + dy;
+      if (!inBounds(nx,ny)) return;
+      if (state.grid[key(nx,ny)] === TILE_WALL) return;
+
+      // если там враг не двигаемся, а атака будет только с пробела
+      if (enemyAt(nx,ny)) return;
+
+      // предмет?
+      var it = itemAt(nx,ny);
+      if (it){
+        if (it.type === 'potion'){
+          state.player.hp = Math.min(MAX_HP, state.player.hp + it.value);
+        } else if (it.type === 'sword'){
+          state.player.swords += 1;
+          state.player.atkBonus += it.bonus; // +1 урона за меч
+        }
+        // удалить предмет
+        for (var i=0;i<state.items.length;i++){ if (state.items[i] === it){ state.items.splice(i,1); break; } }
+      }
+
+      state.player.x = nx; state.player.y = ny;
+      endPlayerTurn();
+    }
+
+    function playerAttack(){
+      var dirs = [ [1,0], [-1,0], [0,1], [0,-1] ];
+      var totalDamage = state.player.atk + state.player.atkBonus;
+      var hit = false;
+      for (var i=0;i<dirs.length;i++){
+        var nx = state.player.x + dirs[i][0];
+        var ny = state.player.y + dirs[i][1];
+        var e = enemyAt(nx,ny);
+        if (e){ e.hp -= totalDamage; hit = true; }
+      }
+      // удаляем павших
+      for (i=state.enemies.length-1;i>=0;i--){ if (state.enemies[i].hp <= 0) state.enemies.splice(i,1); }
+      if (hit) endPlayerTurn();
+    }
+
+    function endPlayerTurn(){
+      state.turn++;
+      enemiesAct();
+      render();
+      checkGameOver();
+    }
+
+    function enemiesAct(){
+      for (var i=0;i<state.enemies.length;i++){
+        var e = state.enemies[i];
+        var dx = state.player.x - e.x, dy = state.player.y - e.y;
+        // если рядом по ортогонали атакует
+        if ((Math.abs(dx) + Math.abs(dy)) === 1){
+          state.player.hp -= e.atk;
+          continue;
+        }
+        // иначе случайное движение на 1 клетку (4-направления)
+        var dirs = [ [1,0], [-1,0], [0,1], [0,-1] ];
+        var tried = 0;
+        while (tried < 4){
+          var d = dirs[Math.floor(Math.random()*dirs.length)];
+          var nx = e.x + d[0], ny = e.y + d[1];
+          if (inBounds(nx,ny) && state.grid[key(nx,ny)] === TILE_FLOOR && !enemyAt(nx,ny) && !(state.player.x===nx && state.player.y===ny)){
+            e.x = nx; e.y = ny; break;
+          }
+          tried++;
+        }
+      }
+    }
+
+    function checkGameOver(){
+      if (state.player.hp <= 0){
+        alert('Герой пал на ходу ' + state.turn + '. Нажмите ОК, чтобы начать заново.');
+        initGame();
+      } else if (state.enemies.length === 0){
+        alert('Победа! Все противники повержены за ' + state.turn + ' ходов.');
+        initGame();
+      }
+    }
+
+    // ====== ВВОД ======
+    document.addEventListener('keydown', function(ev){
+      var k = ev.key || ev.keyCode;
+      // WASD
+      if (k === 'w' || k === 'W' || k === 87){ movePlayer(0,-1); ev.preventDefault(); }
+      else if (k === 'a' || k === 'A' || k === 65){ movePlayer(-1,0); ev.preventDefault(); }
+      else if (k === 's' || k === 'S' || k === 83){ movePlayer(0,1); ev.preventDefault(); }
+      else if (k === 'd' || k === 'D' || k === 68){ movePlayer(1,0); ev.preventDefault(); }
+      // Пробел — атака
+      else if (k === ' ' || k === 'Spacebar' || k === 32){ playerAttack(); ev.preventDefault(); }
+      // R — рестарт
+      else if (k === 'r' || k === 'R' || k === 82){ initGame(); ev.preventDefault(); }
+    });
+
+    document.getElementById('btn-restart').addEventListener('click', function(){ initGame(); });
+
+    // Старт
+    initGame();
+  })();
+  </script>
+</body>
+</html>
